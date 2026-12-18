@@ -18,4 +18,4 @@ node maxbot.mjs        # MAX
 
 ## License
 
-All rights reserved, see [LICENSE](LICENSE).
+MIT License - see [LICENSE](LICENSE).
