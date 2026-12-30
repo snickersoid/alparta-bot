@@ -6,6 +6,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
 import ExcelJS from 'exceljs';
+import { createLinkHandler } from './lib/links.mjs';
 import { createConsultant } from './lib/consultant.mjs';
 import { commandOf, classifyMessage } from './lib/router.mjs';
 
@@ -232,6 +233,8 @@ async function showCard(chat, u, n, b, full) {
 const { ask, toHtml, resetHistory } = createConsultant({ env, platformId: 'tg', say, typing, isEn, esc, log,
   onAnswered: (u, q) => { u.asks++; saveUsers(); log('вопрос', u.id, q.slice(0, 60)); adFlag(u, 'ask1'); if (u.asks >= 5) adFlag(u, 'ask5'); } });
 
+const handleLink = createLinkHandler({ env, platformId: 'telegram', say, esc, adFlag, menu: MENU });
+
 // ---------- list check ----------
 async function checkList(chat, u, items) {
   items = items.slice(0, LIST_MAX);
@@ -296,38 +299,8 @@ async function onMessage(m) {
   const wasNew = !users[String(m.from.id)];
   const u = user(m.from); const text = String(m.text || m.caption || '').trim();
   { const am = AD_RE.exec(text); if (am) adStart(u, am[1] + '_' + am[2], wasNew); }   // ads: /start ad_... (then handled as a regular /start)
-  // customer requests to a shop: /start n_<code from the alparta.ru cabinet, "Customer requests" section>
-  const nm = /^\/start n_([A-Za-z0-9_-]{16,40})$/.exec(text);
-  if (nm) {
-    try {
-      const r = await fetch(env.SITE_API + '/api/leads/tglink', { method: 'POST', headers: { 'content-type': 'application/json', 'x-link-secret': env.BOT_LINK_SECRET || '' }, body: JSON.stringify({ code: nm[1], tg: { id: m.from.id, name: u.name, username: m.from.username } }), signal: AbortSignal.timeout(15000) });
-      const d = await r.json();
-      if (d.ok) return say(chat, `✅ <b>Готово: сюда будут приходить заявки покупателей${d.shop ? ' магазина «' + esc(d.shop) + '»' : ''}.</b>\nКогда покупатель оставит телефон или почту в окне консультанта на сайте, заявка придёт сразу, а каждое утро в 9:00 — сводка за сутки.\nОтвязать можно в кабинете alparta.ru, раздел «Заявки покупателей».`, { reply_markup: MENU });
-      return say(chat, 'Ссылка устарела. Откройте кабинет alparta.ru → «Заявки покупателей» и нажмите «Привязать Telegram» ещё раз.');
-    } catch (e) { return say(chat, 'Не получилось привязать, сервис не ответил. Попробуйте через минуту.'); }
-  }
-  // alparta.ru login via Telegram: /start l_<code from the login page>
-  const lm = /^\/start l_([A-Za-z0-9_-]{16,40})$/.exec(text);
-  if (lm) {
-    try {
-      const r = await fetch(env.SITE_API + '/api/tglogin', { method: 'POST', headers: { 'content-type': 'application/json', 'x-link-secret': env.BOT_LINK_SECRET || '' }, body: JSON.stringify({ code: lm[1], tg: { id: m.from.id, name: u.name, username: u.username } }), signal: AbortSignal.timeout(15000) });
-      const d = await r.json();
-      if (d.ok) adFlag(u, 'site');
-      if (d.ok) return say(chat, '✅ <b>Вход на alparta.ru подтверждён.</b>\nНажмите кнопку ниже — и вы в ' + (d.admin ? 'админке' : 'кабинете') + '. (Если страница входа ещё открыта в браузере, она войдёт сама.) Кнопка действует 15 минут и срабатывает один раз.', { reply_markup: d.go ? { inline_keyboard: [[{ text: '✅ Войти на сайт', url: d.go }]] } : MENU });
-      return say(chat, 'Ссылка для входа устарела. Нажмите «Войти через Telegram» на сайте ещё раз.');
-    } catch (e) { return say(chat, 'Не получилось подтвердить вход, сервис не ответил. Попробуйте через минуту.'); }
-  }
-  // browser extension login via Telegram: /start x_<code from the extension login page>
-  const xm = /^\/start x_([A-Za-z0-9_-]{16,40})$/.exec(text);
-  if (xm) {
-    try {
-      const r = await fetch(env.SITE_API + '/api/xlink/tg', { method: 'POST', headers: { 'content-type': 'application/json', 'x-link-secret': env.BOT_LINK_SECRET || '' }, body: JSON.stringify({ code: xm[1], tg: { id: m.from.id, name: u.name, username: u.username } }), signal: AbortSignal.timeout(15000) });
-      const d = await r.json();
-      if (d.ok) adFlag(u, 'ext');
-      if (d.ok) return say(chat, '✅ <b>Расширение ALPARTA подключено к вашему аккаунту.</b>\nВернитесь в браузер — всё уже работает: 600 карточек в день вместо 150.\n\nА здесь, в боте, тоже можно искать детали по номеру и спрашивать консультанта.', { reply_markup: MENU });
-      return say(chat, d.error === 'expired' ? 'Ссылка для входа устарела. Нажмите «Войти» в расширении ещё раз.' : 'Не получилось подключить расширение. Попробуйте ещё раз.');
-    } catch (e) { return say(chat, 'Не получилось подключить расширение, сервис не ответил. Попробуйте через минуту.'); }
-  }
+  // deep links (/start n_, l_, x_, m_): handled by lib/links.mjs, only those the platform accepts
+  if (await handleLink(m, text, u, chat)) return;
   if (MB_ON && await mbRoute({ message: m })) return;   // "My consultant" section
   // log for the ALPARTA admin panel: what kinds of requests the bot receives
   try { const kind = classifyMessage(m, text, { asList, asNumber });
