@@ -6,6 +6,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
 import ExcelJS from 'exceljs';
+import { commandOf, classifyMessage } from './lib/router.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname);
 const env = Object.fromEntries(fs.readFileSync(path.join(DIR, '.env'), 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
@@ -348,12 +349,13 @@ async function onMessage(m) {
   }
   if (MB_ON && await mbRoute({ message: m })) return;   // "My consultant" section
   // log for the ALPARTA admin panel: what kinds of requests the bot receives
-  try { const kind = m.voice || m.audio ? 'voice' : m.document ? 'file' : /^\//.test(text) ? 'command' : asList(text) ? 'list' : asNumber(text) ? 'card' : 'ask';
+  try { const kind = classifyMessage(m, text, { asList, asNumber });
     fs.appendFileSync(path.join(path.dirname(USERS_F), 'log.jsonl'), JSON.stringify({ at: new Date().toISOString(), uid: m.from.id, name: u.name || '', username: m.from.username || '', kind, q: kind === 'voice' ? '[голосовое]' : kind === 'file' ? '[файл] ' + ((m.document && m.document.file_name) || '') : text.slice(0, 1500) }) + '\n'); } catch {}
-  if (text.startsWith('/start') || text === '/help') return say(chat, HELLO, { reply_markup: MENU });
-  if (text === '/ext') return say(chat, '<b>Расширение ALPARTA для браузера</b>\nВыделите номер детали на любом сайте — и увидите аналоги, оригинальные номера и машины. Внутри тот же ИИ-консультант.', { reply_markup: { inline_keyboard: [[{ text: '🧩 Установить бесплатно', url: EXT }]] } });
-  if (text === '/list') return say(chat, 'Пришлите номера деталей, по одному в строке (можно с брендом и вашей ценой: <code>BOSCH 0451103316 520</code>), или файл Excel/CSV. До ' + LIST_MAX + ' позиций за раз. В ответ — таблица с ценой рынка, аналогами и сравнением с вашей ценой.');
-  if (text === '/new') { hist.delete(u.id); return say(chat, 'Начали новый разговор. Спрашивайте.'); }
+  const cmd = commandOf(text);
+  if (cmd === 'start') return say(chat, HELLO, { reply_markup: MENU });
+  if (cmd === 'ext') return say(chat, '<b>Расширение ALPARTA для браузера</b>\nВыделите номер детали на любом сайте — и увидите аналоги, оригинальные номера и машины. Внутри тот же ИИ-консультант.', { reply_markup: { inline_keyboard: [[{ text: '🧩 Установить бесплатно', url: EXT }]] } });
+  if (cmd === 'list') return say(chat, 'Пришлите номера деталей, по одному в строке (можно с брендом и вашей ценой: <code>BOSCH 0451103316 520</code>), или файл Excel/CSV. До ' + LIST_MAX + ' позиций за раз. В ответ — таблица с ценой рынка, аналогами и сравнением с вашей ценой.');
+  if (cmd === 'new') { hist.delete(u.id); return say(chat, 'Начали новый разговор. Спрашивайте.'); }
   if (m.voice || m.audio) return voice(chat, u, m.voice || m.audio, m);
   if (m.document) {
     try { const items = await listFromFile(m.document); if (!items.length) return say(chat, 'В файле не нашёл номеров деталей. Нужна колонка с артикулами, можно с брендом и ценой.'); return checkList(chat, u, items); }
