@@ -221,7 +221,7 @@ async function showCard(chat, u, n, b, full) {
 }
 
 // ---------- AI consultant (lib/consultant.mjs) ----------
-const { ask, toHtml, resetHistory } = createConsultant({ env, platformId: PLATFORM.visitor, say, typing, isEn, esc, log,
+const { ask, toHtml, transcribe, resetHistory } = createConsultant({ env, platformId: PLATFORM.visitor, say, typing, isEn, esc, log,
   onAnswered: (u, q) => { u.asks++; saveUsers(); log('вопрос', u.id, q.slice(0, 60)); adFlag(u, 'ask1'); if (u.asks >= 5) adFlag(u, 'ask5'); } });
 
 const handleLink = createLinkHandler({ env, platformId: PLATFORM.id, say, esc, adFlag, menu: MENU });
@@ -266,8 +266,7 @@ async function voice(chat, u, v, m0) {
   typing(chat);
   const f = await tg('getFile', { file_id: v.file_id }); if (!f.ok) return say(chat, 'Не получилось получить запись.');
   const buf = Buffer.from(await (await fetch(PLATFORM.fileUrl(f.result.file_path))).arrayBuffer());
-  const r = await fetch(env.CHAT_URL + '/voice', { method: 'POST', headers: { 'content-type': 'audio/ogg', 'x-widget-key': env.WIDGET_KEY || '' }, body: buf, signal: AbortSignal.timeout(300000) }).catch(() => null);
-  const d = r ? await r.json().catch(() => ({})) : {};
+  const d = await transcribe(buf);   // same behavior for every platform (recognised text is handled as a normal message)
   if (!d.text) return say(chat, 'Не удалось распознать голосовое сообщение. Повторите, пожалуйста, текстом.');
   await say(chat, `🎙 <i>${esc(d.text)}</i>`);
   // the recognised text is handled as an ordinary text message (commands, lists, cards)
