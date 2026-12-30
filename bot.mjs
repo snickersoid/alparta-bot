@@ -6,18 +6,20 @@ import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
 import ExcelJS from 'exceljs';
+import { createPlatform } from './lib/platform.mjs';
 import { createLinkHandler } from './lib/links.mjs';
 import { createConsultant } from './lib/consultant.mjs';
 import { commandOf, classifyMessage } from './lib/router.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname);
 const env = Object.fromEntries(fs.readFileSync(path.join(DIR, '.env'), 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-const TG = 'https://api.telegram.org/bot' + env.BOT_TOKEN;
 const FILE = 'https://api.telegram.org/file/bot' + env.BOT_TOKEN;
 const OWNERS = String(env.OWNER_TG_ID || '0').split(',').map(x => x.trim()).filter(Boolean);   // owner and admins: all service messages
+const PLATFORM = await createPlatform(process.env.BOT_PLATFORM, env, (...a) => console.log(new Date().toISOString().slice(5, 19).replace('T', ' '), ...a));
+PLATFORM.init(OWNERS);
 const LIST_MAX = 200, LIST_DAY = 500;          // items per list and per day per user
 fs.mkdirSync(path.join(DIR, 'data'), { recursive: true });
-const USERS_F = path.join(DIR, 'data', 'users.json');
+const USERS_F = path.join(DIR, 'data', 'users' + PLATFORM.suffix + '.json');
 let users = {}; try { users = JSON.parse(fs.readFileSync(USERS_F, 'utf8')); } catch {}
 let saveT = null; const saveUsers = () => { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFileSync(USERS_F, JSON.stringify(users)), 2000); };
 const log = (...a) => console.log(new Date().toISOString().slice(5, 19).replace('T', ' '), ...a);
@@ -28,7 +30,7 @@ const cb = s => { let t = String(s); while (Buffer.byteLength(t) > 64) t = t.sli
 // "My consultant" section: handled by an external master-bot service (MASTER_ROUTE_URL), which takes its updates
 // (/bots, mb: buttons, setup steps, follow-up answers) and replies with this bot's token without polling.
 // Everything else goes through the regular ALPARTA logic. Disabled in maxbot.mjs (MB_ON = false).
-const MB_ON = !!env.MASTER_ROUTE_URL;
+const MB_ON = !!env.MASTER_ROUTE_URL && PLATFORM.features.botmaster;
 const MB_SECRET = crypto.createHash('sha256').update('mb-route:' + String(env.BOT_TOKEN || '').trim()).digest('hex');
 async function mbRoute(upd) {
   try {
@@ -37,18 +39,7 @@ async function mbRoute(upd) {
   } catch { return false; }
 }
 
-async function tg(method, body, isForm) {
-  for (let i = 0; i < 3; i++) {
-    try {
-      const r = await fetch(TG + '/' + method, isForm ? { method: 'POST', body } : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
-      const d = await r.json();
-      if (!d.ok && d.error_code === 429) { await new Promise(r => setTimeout(r, ((d.parameters && d.parameters.retry_after) || 2) * 1000)); continue; }
-      if (!d.ok) log('tg', method, d.description);
-      return d;
-    } catch (e) { log('tg ошибка', method, e.message); await new Promise(r => setTimeout(r, 1500)); }
-  }
-  return { ok: false };
-}
+const tg = PLATFORM.tg;
 // ---------- language: Russian for ru/uk/be/kk and neighbours, otherwise English ----------
 const RU_LANGS = /^(ru|uk|be|kk|uz|ky|hy|az|tg|tk|ro|mo)/i;
 const isEn = chat => { const u = users[String(chat)]; return !!(u && u.lang && !RU_LANGS.test(u.lang)); };
@@ -93,7 +84,7 @@ const kbEn = rm => rm && rm.inline_keyboard ? { inline_keyboard: rm.inline_keybo
 const say = (chat, text, extra = {}) => {
   const raw = extra.raw; if (raw) { extra = { ...extra }; delete extra.raw; }
   if (isEn(chat)) { text = text === HELLO ? HELLO_EN : raw ? text : toEn(text); if (extra.reply_markup) extra = { ...extra, reply_markup: kbEn(extra.reply_markup) }; }
-  return tg('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true, ...extra });
+  return tg('sendMessage', { chat_id: chat, text: PLATFORM.adaptText(text), parse_mode: 'HTML', disable_web_page_preview: true, ...extra });
 };
 const typing = (chat, action = 'typing') => tg('sendChatAction', { chat_id: chat, action });
 
@@ -131,7 +122,7 @@ function user(from) {
   if (isNew) users[id] = { id, first: new Date().toISOString(), cards: 0, asks: 0, lists: 0 };
   Object.assign(users[id], { name: [from.first_name, from.last_name].filter(Boolean).join(' '), username: from.username || '', last: new Date().toISOString(), lang: from.language_code || users[id].lang || '' });
   saveUsers();
-  if (isNew) for (const OWNER of OWNERS) tg('sendMessage', { chat_id: OWNER, text: `🆕 Новый пользователь @NewALPARTABot: ${users[id].name}${users[id].username ? ' (@' + users[id].username + ')' : ''}\nВсего: ${Object.keys(users).length}` });
+  if (isNew) for (const OWNER of OWNERS) tg('sendMessage', { chat_id: OWNER, text: `🆕 Новый пользователь ${PLATFORM.label}: ${users[id].name}${users[id].username ? ' (@' + users[id].username + ')' : ''}\nВсего: ${Object.keys(users).length}` });
   return users[id];
 }
 // ---------- ads: first-touch source and its events ----------
@@ -230,10 +221,10 @@ async function showCard(chat, u, n, b, full) {
 }
 
 // ---------- AI consultant (lib/consultant.mjs) ----------
-const { ask, toHtml, resetHistory } = createConsultant({ env, platformId: 'tg', say, typing, isEn, esc, log,
+const { ask, toHtml, resetHistory } = createConsultant({ env, platformId: PLATFORM.visitor, say, typing, isEn, esc, log,
   onAnswered: (u, q) => { u.asks++; saveUsers(); log('вопрос', u.id, q.slice(0, 60)); adFlag(u, 'ask1'); if (u.asks >= 5) adFlag(u, 'ask5'); } });
 
-const handleLink = createLinkHandler({ env, platformId: 'telegram', say, esc, adFlag, menu: MENU });
+const handleLink = createLinkHandler({ env, platformId: PLATFORM.id, say, esc, adFlag, menu: MENU });
 
 // ---------- list check ----------
 async function checkList(chat, u, items) {
@@ -262,7 +253,7 @@ async function checkList(chat, u, items) {
 }
 async function listFromFile(doc) {
   const f = await tg('getFile', { file_id: doc.file_id }); if (!f.ok) throw new Error('файл');
-  const buf = Buffer.from(await (await fetch(FILE + '/' + f.result.file_path)).arrayBuffer());
+  const buf = Buffer.from(await (await fetch(PLATFORM.fileUrl(f.result.file_path))).arrayBuffer());
   const name = (doc.file_name || '').toLowerCase(); let lines = [];
   if (name.endsWith('.xlsx')) { const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf); wb.worksheets[0].eachRow(r => lines.push((r.values || []).slice(1).map(v => v && typeof v === 'object' ? (v.text || v.result || '') : (v ?? '')).join('\t'))); }
   else { let t = buf.toString('utf8'); if (t.includes('�')) t = new TextDecoder('windows-1251').decode(buf); lines = t.split(/\r?\n/).map(l => l.replace(/;/g, '\t')); }
@@ -274,7 +265,7 @@ async function listFromFile(doc) {
 async function voice(chat, u, v, m0) {
   typing(chat);
   const f = await tg('getFile', { file_id: v.file_id }); if (!f.ok) return say(chat, 'Не получилось получить запись.');
-  const buf = Buffer.from(await (await fetch(FILE + '/' + f.result.file_path)).arrayBuffer());
+  const buf = Buffer.from(await (await fetch(PLATFORM.fileUrl(f.result.file_path))).arrayBuffer());
   const r = await fetch(env.CHAT_URL + '/voice', { method: 'POST', headers: { 'content-type': 'audio/ogg', 'x-widget-key': env.WIDGET_KEY || '' }, body: buf, signal: AbortSignal.timeout(300000) }).catch(() => null);
   const d = r ? await r.json().catch(() => ({})) : {};
   if (!d.text) return say(chat, 'Не удалось распознать голосовое сообщение. Повторите, пожалуйста, текстом.');
@@ -304,7 +295,7 @@ async function onMessage(m) {
   if (MB_ON && await mbRoute({ message: m })) return;   // "My consultant" section
   // log for the ALPARTA admin panel: what kinds of requests the bot receives
   try { const kind = classifyMessage(m, text, { asList, asNumber });
-    fs.appendFileSync(path.join(path.dirname(USERS_F), 'log.jsonl'), JSON.stringify({ at: new Date().toISOString(), uid: m.from.id, name: u.name || '', username: m.from.username || '', kind, q: kind === 'voice' ? '[голосовое]' : kind === 'file' ? '[файл] ' + ((m.document && m.document.file_name) || '') : text.slice(0, 1500) }) + '\n'); } catch {}
+    fs.appendFileSync(path.join(path.dirname(USERS_F), 'log' + PLATFORM.suffix + '.jsonl'), JSON.stringify({ at: new Date().toISOString(), uid: m.from.id, name: u.name || '', username: m.from.username || '', kind, q: kind === 'voice' ? '[голосовое]' : kind === 'file' ? '[файл] ' + ((m.document && m.document.file_name) || '') : text.slice(0, 1500) }) + '\n'); } catch {}
   const cmd = commandOf(text);
   if (cmd === 'start') return say(chat, HELLO, { reply_markup: MENU });
   if (cmd === 'ext') return say(chat, '<b>Расширение ALPARTA для браузера</b>\nВыделите номер детали на любом сайте — и увидите аналоги, оригинальные номера и машины. Внутри тот же ИИ-консультант.', { reply_markup: { inline_keyboard: [[{ text: '🧩 Установить бесплатно', url: EXT }]] } });
@@ -353,7 +344,7 @@ async function setup() {
   }
 }
 // ---------- daily owner summary, 20:00 Moscow time ----------
-const STATE_F = path.join(DIR, 'data', 'state.json');
+const STATE_F = path.join(DIR, 'data', 'state' + PLATFORM.suffix + '.json');
 let state = {}; try { state = JSON.parse(fs.readFileSync(STATE_F, 'utf8')); } catch {}
 async function summary() {
   const AD_BLOCK = async () => { const ad = adSummaryLines(); let sa = {}; try { sa = await (await fetch(env.SITE_API + '/api/internal/ads-summary', { headers: { 'x-link-secret': env.BOT_LINK_SECRET || '' }, signal: AbortSignal.timeout(20000) })).json(); } catch {} const sl = (sa.lines || []).map(x => esc(x)); return ad.length || sl.length ? ['', '<b>📣 Реклама за сутки</b>', ...ad.map(x => 'Бот: ' + x), ...sl.map(x => 'Сайт: ' + x)] : ['', 'Реклама: переходов по меткам за сутки не было']; };
@@ -373,7 +364,7 @@ async function summary() {
 }
 setInterval(() => {
   const msk = new Date(Date.now() + 3 * 3600e3);
-  if (msk.getUTCHours() === 20 && state.summary !== day()) { state.summary = day(); fs.writeFileSync(STATE_F, JSON.stringify(state)); summary().catch(e => log('сводка', e.message)); }
+  if (PLATFORM.features.dailySummary && msk.getUTCHours() === 20 && state.summary !== day()) { state.summary = day(); fs.writeFileSync(STATE_F, JSON.stringify(state)); summary().catch(e => log('сводка', e.message)); }
 }, 60e3).unref?.();
 if (process.argv.includes('--summary-now')) summary().then(() => process.exit(0));
 let offset = 0, busy = new Map();
