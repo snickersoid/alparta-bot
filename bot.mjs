@@ -6,6 +6,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
 import ExcelJS from 'exceljs';
+import { createConsultant } from './lib/consultant.mjs';
 import { commandOf, classifyMessage } from './lib/router.mjs';
 
 const DIR = path.dirname(new URL(import.meta.url).pathname);
@@ -227,29 +228,9 @@ async function showCard(chat, u, n, b, full) {
   return say(chat, cardText(d, full), { reply_markup: cardKb(d) });
 }
 
-// ---------- AI consultant ----------
-const hist = new Map();   // id -> latest messages of the conversation
-function toHtml(s) {
-  return esc(String(s || '')).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/^#{1,4}\s*(.+)$/gm, '<b>$1</b>').replace(/^\s*[-*]\s+/gm, '• ');
-}
-async function ask(chat, u, q) {
-  typing(chat); const timer = setInterval(() => typing(chat), 4500);
-  try {
-    const h = hist.get(u.id) || [];
-    const r = await fetch(env.CHAT_URL, { method: 'POST', headers: { 'content-type': 'application/json', 'x-widget-key': env.WIDGET_KEY, 'x-visitor': 'tg' + u.id }, body: JSON.stringify({ message: isEn(chat) ? q + '\n\n(Please answer in English.)' : q, history: h.slice(-12) }), signal: AbortSignal.timeout(180000) });
-    const d = await r.json();
-    const reply = String(d.reply || 'Не получилось ответить, попробуйте переформулировать.');
-    hist.set(u.id, [...h, { role: 'user', content: q }, { role: 'assistant', content: reply }].slice(-16));
-    u.asks++; saveUsers(); log('вопрос', u.id, q.slice(0, 60)); adFlag(u, 'ask1'); if (u.asks >= 5) adFlag(u, 'ask5');
-    let text = toHtml(reply);
-    const cards = (d.cards || []).slice(0, 6);
-    if (cards.length) text += '\n\n' + cards.map(c => `▫️ <b>${esc(c.brand)} ${esc(c.number)}</b>${c.name ? ' — ' + esc(String(c.name).slice(0, 70)) : ''}\n   ${esc(c.price || '')}${c.term ? ', ' + esc(c.term) : ''}${c.avail ? ', в наличии ' + esc(c.avail) : ''}${c.link ? ` · <a href="${esc(c.link)}">открыть</a>` : ''}`).join('\n');
-    text += isEn(chat) ? '\n\n<i>For reference only. Powered by ALPARTA.</i>' : '\n\n<i>Подбор справочный. Работает на технологии ALPARTA.</i>';
-    if (text.length > 4000) text = text.slice(0, 3990) + '…';
-    await say(chat, text, { raw: true, reply_markup: { inline_keyboard: [[{ text: '🔄 Начать новый разговор', callback_data: 'reset' }]] } });
-  } catch (e) { log('консультант', e.message); await say(chat, 'Консультант сейчас не ответил. Попробуйте ещё раз через минуту.'); }
-  finally { clearInterval(timer); }
-}
+// ---------- AI consultant (lib/consultant.mjs) ----------
+const { ask, toHtml, resetHistory } = createConsultant({ env, platformId: 'tg', say, typing, isEn, esc, log,
+  onAnswered: (u, q) => { u.asks++; saveUsers(); log('вопрос', u.id, q.slice(0, 60)); adFlag(u, 'ask1'); if (u.asks >= 5) adFlag(u, 'ask5'); } });
 
 // ---------- list check ----------
 async function checkList(chat, u, items) {
@@ -355,7 +336,7 @@ async function onMessage(m) {
   if (cmd === 'start') return say(chat, HELLO, { reply_markup: MENU });
   if (cmd === 'ext') return say(chat, '<b>Расширение ALPARTA для браузера</b>\nВыделите номер детали на любом сайте — и увидите аналоги, оригинальные номера и машины. Внутри тот же ИИ-консультант.', { reply_markup: { inline_keyboard: [[{ text: '🧩 Установить бесплатно', url: EXT }]] } });
   if (cmd === 'list') return say(chat, 'Пришлите номера деталей, по одному в строке (можно с брендом и вашей ценой: <code>BOSCH 0451103316 520</code>), или файл Excel/CSV. До ' + LIST_MAX + ' позиций за раз. В ответ — таблица с ценой рынка, аналогами и сравнением с вашей ценой.');
-  if (cmd === 'new') { hist.delete(u.id); return say(chat, 'Начали новый разговор. Спрашивайте.'); }
+  if (cmd === 'new') { resetHistory(u.id); return say(chat, 'Начали новый разговор. Спрашивайте.'); }
   if (m.voice || m.audio) return voice(chat, u, m.voice || m.audio, m);
   if (m.document) {
     try { const items = await listFromFile(m.document); if (!items.length) return say(chat, 'В файле не нашёл номеров деталей. Нужна колонка с артикулами, можно с брендом и ценой.'); return checkList(chat, u, items); }
@@ -372,7 +353,7 @@ async function onCallback(q) {
   if (!chat) return; const u = user(q.from); const [act, a, b] = String(q.data || '').split('|');
   if (act === 'ask') return ask(chat, u, `${a} — подберите, пожалуйста, аналоги и цены`);
   if (act === 'more') return showCard(chat, u, a, b, true);
-  if (act === 'reset') { hist.delete(u.id); return say(chat, 'Начали новый разговор. Спрашивайте.'); }
+  if (act === 'reset') { resetHistory(u.id); return say(chat, 'Начали новый разговор. Спрашивайте.'); }
 }
 
 // ---------- startup ----------
