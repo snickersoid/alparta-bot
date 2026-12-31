@@ -16,6 +16,10 @@ node maxbot.mjs        # MAX (same core, BOT_PLATFORM=max)
 
 Both entry points are thin launchers around `core.mjs`; there is no second copy of the logic. `ecosystem.config.cjs` lists the pm2 processes.
 
+## Architecture
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the adapter layout and [docs/DIVERGENCES.md](docs/DIVERGENCES.md) for the history of the merge.
+
 ## License
 
 MIT License - see [LICENSE](LICENSE).
