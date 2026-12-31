@@ -11,10 +11,10 @@ Telegram and MAX bot of [ALPARTA](https://alparta.ru): finds analogs and OE numb
 npm install
 cp .env.example .env   # fill in
 node bot.mjs           # Telegram
-node maxbot.mjs        # MAX
+node maxbot.mjs        # MAX (same core, BOT_PLATFORM=max)
 ```
 
-`maxbot.mjs` is a standalone file; keep it and `bot.mjs` in sync.
+Both entry points are thin launchers around `core.mjs`; there is no second copy of the logic. `ecosystem.config.cjs` lists the pm2 processes.
 
 ## License
 
